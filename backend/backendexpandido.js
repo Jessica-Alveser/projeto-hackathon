@@ -17,7 +17,7 @@ const PORT = 3000;
 app.use(cors());
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, '../frontend')));
+app.use(express.static(path.join(__dirname, '..')));
 
 // Data files - usando caminhos absolutos para evitar erros
 const DATA_DIR = path.join(__dirname, '../dados');
@@ -300,45 +300,169 @@ app.get('/mentors', (req, res) => {
 
 app.post('/match-mentors', (req, res) => {
     try {
-        const { keywords, expertise } = req.body;
+        const { keywords, expertise, experience, challenges, goals, location } = req.body;
         const mentors = readData(FILES.mentors);
         const availableMentors = mentors.filter(m => m.availability === 'Disponível');
 
-        // Algoritmo simples de matching baseado em palavras-chave
+        // Algoritmo avançado de matching com múltiplos fatores
         const matches = availableMentors.map(mentor => {
             let score = 0;
-            const mentorKeywords = [mentor.specialty.toLowerCase()]; // specialty como keyword
-            const userKeywords = keywords.map(k => k.toLowerCase());
+            let matchFactors = {
+                keywords: 0,
+                expertise: 0,
+                experience: 0,
+                challenges: 0,
+                goals: 0,
+                location: 0
+            };
 
-            // Pontuação por palavras-chave coincidentes
-            userKeywords.forEach(userKey => {
-                mentorKeywords.forEach(mentorKey => {
-                    if (mentorKey.includes(userKey) || userKey.includes(mentorKey)) {
-                        score += 10;
-                    }
+            // 1. Matching por palavras-chave (peso: 25%)
+            if (keywords && keywords.length > 0) {
+                const mentorKeywords = [
+                    mentor.specialty?.toLowerCase() || '',
+                    mentor.expertise?.toLowerCase() || '',
+                    ...(mentor.keywords || []).map(k => k.toLowerCase())
+                ].filter(k => k);
+
+                const userKeywords = keywords.map(k => k.toLowerCase());
+                let keywordMatches = 0;
+
+                userKeywords.forEach(userKey => {
+                    mentorKeywords.forEach(mentorKey => {
+                        // Matching exato
+                        if (mentorKey === userKey) {
+                            keywordMatches += 3;
+                        }
+                        // Matching parcial
+                        else if (mentorKey.includes(userKey) || userKey.includes(mentorKey)) {
+                            keywordMatches += 2;
+                        }
+                        // Matching por categoria relacionada
+                        else if (areRelatedTerms(userKey, mentorKey)) {
+                            keywordMatches += 1;
+                        }
+                    });
                 });
-            });
 
-            // Pontuação por expertise
-            if (expertise && mentor.expertise.toLowerCase().includes(expertise.toLowerCase())) {
-                score += 20;
+                matchFactors.keywords = Math.min(keywordMatches * 5, 25); // Máximo 25 pontos
+                score += matchFactors.keywords;
             }
 
-            return { 
+            // 2. Matching por expertise específica (peso: 20%)
+            if (expertise && mentor.expertise) {
+                if (mentor.expertise.toLowerCase().includes(expertise.toLowerCase())) {
+                    matchFactors.expertise = 20;
+                    score += 20;
+                }
+            }
+
+            // 3. Matching por nível de experiência (peso: 15%)
+            if (experience && mentor.experience_level) {
+                const experienceCompatibility = calculateExperienceCompatibility(experience, mentor.experience_level);
+                matchFactors.experience = experienceCompatibility * 15;
+                score += matchFactors.experience;
+            }
+
+            // 4. Matching por desafios enfrentados (peso: 15%)
+            if (challenges && mentor.past_challenges) {
+                const challengeSimilarity = calculateTextSimilarity(challenges, mentor.past_challenges);
+                matchFactors.challenges = challengeSimilarity * 15;
+                score += matchFactors.challenges;
+            }
+
+            // 5. Matching por objetivos (peso: 15%)
+            if (goals && mentor.mentoring_goals) {
+                const goalAlignment = calculateTextSimilarity(goals, mentor.mentoring_goals);
+                matchFactors.goals = goalAlignment * 15;
+                score += matchFactors.goals;
+            }
+
+            // 6. Matching por localização (peso: 10%)
+            if (location && mentor.location) {
+                if (location.toLowerCase().includes('goiás') && mentor.location.toLowerCase().includes('goiás')) {
+                    matchFactors.location = 10;
+                    score += 10;
+                } else if (location.toLowerCase() === mentor.location.toLowerCase()) {
+                    matchFactors.location = 8;
+                    score += 8;
+                }
+            }
+
+            return {
                 id: mentor.id,
                 name: mentor.name,
                 expertise: [mentor.expertise],
-                keywords: [mentor.specialty],
+                keywords: mentor.keywords || [mentor.specialty],
                 bio: mentor.background,
-                matchScore: score 
+                location: mentor.location,
+                experience_level: mentor.experience_level,
+                matchScore: Math.round(score),
+                matchFactors: matchFactors,
+                compatibility: score >= 60 ? 'Alto' : score >= 40 ? 'Médio' : 'Baixo'
             };
         }).filter(m => m.matchScore > 0).sort((a, b) => b.matchScore - a.matchScore);
 
         res.json(matches.slice(0, 5)); // Top 5 matches
     } catch (err) {
+        console.error('Erro no matching:', err);
         res.status(500).json({ message: 'Erro ao buscar matches' });
     }
 });
+
+// Funções auxiliares para matching avançado
+function areRelatedTerms(term1, term2) {
+    const relatedTerms = {
+        'startup': ['empreendedorismo', 'inovação', 'negócios', 'empresa'],
+        'tecnologia': ['tech', 'software', 'digital', 'inovação'],
+        'marketing': ['vendas', 'comercial', 'branding', 'digital'],
+        'finanças': ['contabilidade', 'investimento', 'capital', 'lucro'],
+        'liderança': ['gestão', 'equipe', 'pessoas', 'administração'],
+        'inovação': ['criatividade', 'tecnologia', 'startup', 'modernização']
+    };
+
+    const term1Lower = term1.toLowerCase();
+    const term2Lower = term2.toLowerCase();
+
+    for (const [key, values] of Object.entries(relatedTerms)) {
+        if ((key === term1Lower && values.includes(term2Lower)) ||
+            (key === term2Lower && values.includes(term1Lower))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function calculateExperienceCompatibility(userExperience, mentorLevel) {
+    const levels = {
+        'iniciante': 1,
+        'intermediário': 2,
+        'avançado': 3,
+        'experiente': 4,
+        'expert': 5
+    };
+
+    const userLevel = levels[userExperience.toLowerCase()] || 2;
+    const mentorLevelNum = levels[mentorLevel.toLowerCase()] || 3;
+
+    // Mentores com nível similar ou superior são preferidos
+    if (mentorLevelNum >= userLevel) {
+        return Math.min((mentorLevelNum - userLevel + 1) / 3, 1);
+    } else {
+        return 0.3; // Ainda compatível, mas com menor pontuação
+    }
+}
+
+function calculateTextSimilarity(text1, text2) {
+    if (!text1 || !text2) return 0;
+
+    const words1 = text1.toLowerCase().split(/\s+/);
+    const words2 = text2.toLowerCase().split(/\s+/);
+
+    const commonWords = words1.filter(word => words2.includes(word));
+    const similarity = commonWords.length / Math.max(words1.length, words2.length);
+
+    return Math.min(similarity, 1);
+}
 
 // ======================== ROTAS - QUESTIONÁRIO ========================
 app.post('/questionnaire', (req, res) => {
@@ -853,6 +977,67 @@ io.on('connection', (socket) => {
         io.emit('user_offline', { count: Object.keys(onlineUsers).length });
         console.log(`📴 Usuário desconectado: ${socket.id}`);
     });
+});
+
+// ======================== ROTAS - COLABORADORES ========================
+app.post('/collaborators', (req, res) => {
+    try {
+        const {
+            name,
+            email,
+            phone,
+            city,
+            interest,
+            experience,
+            motivation,
+            availability,
+            source
+        } = req.body;
+
+        // Validação básica
+        if (!name || !email || !interest || !experience || !motivation) {
+            return res.status(400).json({ message: 'Campos obrigatórios não preenchidos' });
+        }
+
+        // Verificar se já existe candidatura com este email
+        const collaborators = readData(FILES.collaborators || FILES.users);
+        const existingApplication = collaborators.find(c => c.email === email && c.type === 'collaborator');
+
+        if (existingApplication) {
+            return res.status(409).json({ message: 'Já existe uma candidatura com este email' });
+        }
+
+        const newCollaborator = {
+            id: Date.now(),
+            type: 'collaborator',
+            name,
+            email,
+            phone: phone || '',
+            city: city || '',
+            interest,
+            experience,
+            motivation,
+            availability: availability || 'flexivel',
+            source: source || 'outro',
+            status: 'pending',
+            appliedAt: new Date().toISOString(),
+            notes: ''
+        };
+
+        collaborators.push(newCollaborator);
+        writeData(FILES.collaborators || FILES.users, collaborators);
+
+        console.log(`Nova candidatura de colaborador: ${name} - ${interest}`);
+
+        res.json({
+            success: true,
+            message: 'Candidatura recebida com sucesso! Entraremos em contato em breve.',
+            applicationId: newCollaborator.id
+        });
+    } catch (err) {
+        console.error('Erro ao processar candidatura:', err);
+        res.status(500).json({ message: 'Erro interno do servidor' });
+    }
 });
 
 // ======================== INICIAR SERVIDOR ========================
